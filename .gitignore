@@ -1,3 +1,4 @@
 .env
 templates/*.pptx
 .msal_token_cache.json
+venv/
