@@ -18,6 +18,7 @@ from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
 import config
 from agents_config import AGENTS
 from custom_tools import get_server
+from outlook_tools import get_server as get_outlook_server
 
 
 def build_options() -> ClaudeAgentOptions:
@@ -31,12 +32,13 @@ def build_options() -> ClaudeAgentOptions:
                 # up via OAuth or header depending on how you connect it.
             },
             "distributor-tools": get_server(),
-            # "email": {...}  # plug in your transactional email MCP/tool here
+            "outlook-tools": get_outlook_server(),
         },
         allowed_tools=[
             "Agent",  # required to invoke subagents
             "mcp__monday__*",
             "mcp__distributor-tools__*",
+            "mcp__outlook-tools__*",
             "WebSearch",
             "WebFetch",
         ],
@@ -89,18 +91,27 @@ async def run_pipeline(country: str):
             "LinkedIn draft. Present all drafts for human approval before anything is sent."
         )
         drafts = await _collect_text(client)
-        print("\n--- DRAFTS READY FOR REVIEW ---\n", drafts)
+        print("\n--- DRAFTS PREPARED ---\n", drafts)
 
-        approve = input("\nApprove EMAIL sends for all drafts above? (yes/no): ")
-        if approve.strip().lower() == "yes":
+        proceed = input(
+            "\nCreate these as real Outlook drafts now? Nothing will be sent — they'll "
+            "land in your Drafts folder for you to review and send yourself. (yes/no): "
+        )
+        if proceed.strip().lower() == "yes":
             await client.query(
-                "Use the outreach agent to send the approved email drafts and log them "
-                "to monday.com. Do NOT send any LinkedIn drafts — print those clearly "
-                "labeled for manual sending."
+                "Use the outreach agent to create real Outlook drafts for each approved "
+                "email (via create_outlook_draft) and log them to monday.com. Do NOT send "
+                "anything. Print the LinkedIn drafts clearly labeled for manual sending "
+                "since no LinkedIn API exists."
             )
             print("\n--- OUTREACH RESULT ---\n", await _collect_text(client))
+            print(
+                "\nEmail drafts are now sitting in your Outlook Drafts folder — review "
+                "and send them yourself when ready. LinkedIn drafts above need to be "
+                "pasted in manually."
+            )
         else:
-            print("Outreach skipped — revise drafts and re-run this stage manually.")
+            print("Draft creation skipped — revise drafts and re-run this stage manually.")
 
         print(
             "\nNext stages (contact response tracking, meeting prep, deck build, "

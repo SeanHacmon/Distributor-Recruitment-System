@@ -1,0 +1,6 @@
+claude-agent-sdk
+python-docx
+python-pptx
+msal
+requests
+ 
