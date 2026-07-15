@@ -1,6 +1,6 @@
-claude-agent-sdk
+groq
+tavily-python
 python-docx
 python-pptx
 msal
 requests
- 

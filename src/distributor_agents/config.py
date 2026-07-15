@@ -1,16 +1,30 @@
 """
 Central configuration for the distributor recruitment agent system.
-Keeps board/column IDs, scoring rules, and outreach content in one place
-so subagent prompts and tools never hardcode magic strings.
+Now running on Groq (LLM) + Tavily (web search) instead of the Claude API —
+both free-tier. monday.com and Outlook wiring is unchanged.
 """
+
+import os
+
+# ---------------------------------------------------------------------------
+# LLM + search providers (free tier)
+# ---------------------------------------------------------------------------
+GROQ_API_KEY = os.environ["GROQ_API_KEY"]
+TAVILY_API_KEY = os.environ["TAVILY_API_KEY"]
+
+# llama-3.3-70b-versatile is Groq's strongest general-purpose free model as of
+# writing — best balance of reasoning quality vs. speed for this pipeline's
+# scoring/drafting judgment calls. Check console.groq.com/docs/models if you
+# want to swap (e.g. a faster/smaller model for simple stages).
+GROQ_MODEL = "llama-3.3-70b-versatile"
 
 # ---------------------------------------------------------------------------
 # monday.com board wiring (Distributors Leads board)
 # ---------------------------------------------------------------------------
+MONDAY_API_TOKEN = os.environ["MONDAY_API_TOKEN"]
 MONDAY_BOARD_ID = "5100312063"
-MONDAY_MCP_URL = "https://mcp.monday.com/mcp"
+MONDAY_API_URL = "https://api.monday.com/v2"
 
-# Column IDs created on the board — keep this in sync if columns change.
 COLUMNS = {
     "country_region": "text_mm58cqzx",
     "founded": "numeric_mm58ahrb",
@@ -37,12 +51,8 @@ COLUMNS = {
 }
 
 RESPONSE_STATUS_LABELS = [
-    "Not Contacted",
-    "No Response",
-    "Responded",
-    "Relevant",
-    "Not Relevant",
-    "Meeting Scheduled",
+    "Not Contacted", "No Response", "Responded",
+    "Relevant", "Not Relevant", "Meeting Scheduled",
 ]
 
 # ---------------------------------------------------------------------------
@@ -61,21 +71,14 @@ SCORING_CRITERIA = [
 # Target contact titles (in priority order)
 # ---------------------------------------------------------------------------
 CONTACT_TITLES = [
-    "Chief Commercial Officer (CCO)",
-    "VP Commercial",
-    "Category Manager",
-    "Business Development Manager",
-    "Supply Chain Director",
-    "National Sales Manager",
-    "Regulatory & QA Manager",
-    "CEO",
-    "Market / Product Analyst",
-    "Logistics / Distribution Manager",
+    "Chief Commercial Officer (CCO)", "VP Commercial", "Category Manager",
+    "Business Development Manager", "Supply Chain Director",
+    "National Sales Manager", "Regulatory & QA Manager", "CEO",
+    "Market / Product Analyst", "Logistics / Distribution Manager",
 ]
 
 # ---------------------------------------------------------------------------
-# Outreach templates (from Distributor_API.docx) — {pulse.name} is replaced
-# with the country/region at send time.
+# Outreach templates — {pulse_name} is replaced with the country/region.
 # ---------------------------------------------------------------------------
 EMAIL_TEMPLATES = {
     "Template 1": """Dear Sir/Madam,
@@ -171,6 +174,6 @@ MEETING_CONTACT_EMAIL = "ori@motioninformatics.ai"
 # ---------------------------------------------------------------------------
 # File paths
 # ---------------------------------------------------------------------------
-PROFILE_TEMPLATE_PATH = "/mnt/user-data/uploads/distributor_profile_template.docx"
-DECK_TEMPLATE_PATH = "/mnt/user-data/uploads/SSMD___Stimel-03_Distributor_Recruitment_India.pptx"
+PROFILE_TEMPLATE_PATH = "./templates/distributor_profile_template.docx"
+DECK_TEMPLATE_PATH = "./templates/SSMD + Stimel-03 Distributor Recruitment India.pptx"
 OUTPUT_DIR = "./output"
