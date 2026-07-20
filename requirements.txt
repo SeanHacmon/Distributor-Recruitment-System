@@ -4,3 +4,4 @@ python-docx
 python-pptx
 msal
 requests
+python-dotenv
