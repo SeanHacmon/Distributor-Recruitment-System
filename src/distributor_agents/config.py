@@ -5,6 +5,12 @@ both free-tier. monday.com and Outlook wiring is unchanged.
 """
 
 import os
+from dotenv import load_dotenv
+
+# Loads variables from a .env file in the project root (or current working
+# directory) into os.environ — without this, os.environ[...] below would
+# only see vars you'd manually exported in your shell.
+load_dotenv()
 
 # ---------------------------------------------------------------------------
 # LLM + search providers (free tier)
@@ -174,6 +180,13 @@ MEETING_CONTACT_EMAIL = "ori@motioninformatics.ai"
 # ---------------------------------------------------------------------------
 # File paths
 # ---------------------------------------------------------------------------
-PROFILE_TEMPLATE_PATH = "./templates/distributor_profile_template.docx"
-DECK_TEMPLATE_PATH = "./templates/SSMD + Stimel-03 Distributor Recruitment India.pptx"
-OUTPUT_DIR = "./output"
+# These are computed from this file's own location (not from wherever you
+# happen to run the script from) so they work correctly whether you run
+# from the project root, from src/distributor_agents/, or anywhere else.
+# This file lives at <project_root>/src/distributor_agents/config.py, so
+# going up two directories reaches <project_root>.
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+PROFILE_TEMPLATE_PATH = os.path.join(_PROJECT_ROOT, "templates", "distributor_profile_template.docx")
+DECK_TEMPLATE_PATH = os.path.join(_PROJECT_ROOT, "templates", "SSMD + Stimel-03 Distributor Recruitment India.pptx")
+OUTPUT_DIR = os.path.join(_PROJECT_ROOT, "output")

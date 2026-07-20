@@ -7,6 +7,8 @@ Install: pip install tavily-python python-docx python-pptx requests
 """
 
 import os
+import json
+import re
 import shutil
 import requests
 from tavily import TavilyClient
@@ -51,15 +53,32 @@ def _monday_gql(query: str, variables: dict | None = None) -> dict:
     return data["data"]
 
 
-def monday_create_item(item_name: str, column_values_json: str) -> str:
+def _monday_get_or_create_group(group_name: str) -> str:
+    query = """
+    query ($boardId: ID!) { boards(ids: [$boardId]) { groups { id title } } }"""
+    data = _monday_gql(query, {"boardId": config.MONDAY_BOARD_ID})
+    for g in data["boards"][0]["groups"]:
+        if g["title"].strip().lower() == group_name.strip().lower():
+            return g["id"]
+
+    mutation = """
+    mutation ($boardId: ID!, $groupName: String!) {
+      create_group(board_id: $boardId, group_name: $groupName) { id }
+    }"""
+    data = _monday_gql(mutation, {"boardId": config.MONDAY_BOARD_ID, "groupName": group_name})
+    return data["create_group"]["id"]
+
+
+def monday_create_item(item_name: str, column_values_json: str, group_id: str | None = None) -> str:
     """column_values_json: a JSON string mapping column IDs to values,
     e.g. '{\"text_mm58cqzx\": \"India\", \"numeric_mm58jpez\": 4}'"""
     query = """
-    mutation ($boardId: ID!, $itemName: String!, $columnValues: JSON!) {
-      create_item(board_id: $boardId, item_name: $itemName, column_values: $columnValues) { id }
+    mutation ($boardId: ID!, $groupId: String, $itemName: String!, $columnValues: JSON!) {
+      create_item(board_id: $boardId, group_id: $groupId, item_name: $itemName, column_values: $columnValues) { id }
     }"""
     data = _monday_gql(query, {
         "boardId": config.MONDAY_BOARD_ID,
+        "groupId": group_id,
         "itemName": item_name,
         "columnValues": column_values_json,
     })
@@ -97,6 +116,185 @@ def monday_get_board_items(limit: int = 25) -> str:
     return "\n".join(lines) or "No items on board."
 
 
+# Maps the exact scoring-criteria wording (config.SCORING_CRITERIA, used in the
+# scoring agent's prompt) to the exact dropdown labels created on the board —
+# these differ slightly and dropdown columns require an exact match.
+_CRITERIA_TO_LABEL = {
+    "Distributor of medical devices": "Medical Device Distributor",
+    "Connections with PTs, OTs, rehabilitation, neurology practices": "PT/OT/Rehab/Neuro Connections",
+    "High amount of salespeople in the company": "High Salesforce Headcount",
+    "Experience working with regulatory fields": "Regulatory Field Experience",
+    "Experience training a sales team": "Sales Team Training Experience",
+    "Experience producing/launching a new product to market": "New Product Launch Experience",
+}
+
+
+def _closest_label(value: str, valid_labels: list[str]) -> str | None:
+    """Exact case-insensitive match only — never guess a plausible-sounding
+    label, since a wrong dropdown write is worse than leaving it blank."""
+    if not value:
+        return None
+    value_lower = value.strip().lower()
+    for label in valid_labels:
+        if label.lower() == value_lower:
+            return label
+    return None
+
+
+_OWNERSHIP_LABELS = ["Private", "Public", "Subsidiary", "Other"]
+_CHANNEL_LABELS = ["Hospital", "Retail Pharmacy", "Tender / Government", "E-commerce", "Other"]
+
+
+def _normalize_name(name: str) -> str:
+    """Loose normalization so 'G. Barco S.A.' and 'G Barco SAS' are
+    recognized as the same company for dedup purposes — lowercase, strip
+    punctuation and common legal-entity suffixes."""
+    import re
+    n = re.sub(r"[.,]", "", name.lower())
+    n = re.sub(r"\s+", " ", n).strip()
+    for suffix in [" s a s", " sas", " s a", " sa", " ltda", " inc", " llc", " corp"]:
+        if n.endswith(suffix):
+            n = n[: -len(suffix)].strip()
+    return n
+
+
+def get_existing_distributor_names() -> set:
+    """Read-only — fetches every item name currently on the board so the
+    orchestrator can skip candidates that already exist. Never modifies or
+    deletes anything."""
+    all_names = set()
+    cursor = None
+    while True:
+        query = """
+        query ($boardId: ID!, $cursor: String) {
+          boards(ids: [$boardId]) {
+            items_page(limit: 100, cursor: $cursor) {
+              cursor
+              items { name }
+            }
+          }
+        }"""
+        data = _monday_gql(query, {"boardId": config.MONDAY_BOARD_ID, "cursor": cursor})
+        page = data["boards"][0]["items_page"]
+        all_names.update(_normalize_name(it["name"]) for it in page["items"])
+        cursor = page.get("cursor")
+        if not cursor:
+            break
+    return all_names
+
+
+# Public alias — orchestrator.py uses this too, to catch duplicates within
+# the same sourcing batch, not just against what's already on the board.
+normalize_distributor_name = _normalize_name
+
+
+def sync_full_distributor_to_monday(candidate: dict, country: str) -> str:
+    """
+    Deterministic, non-LLM CRM write covering every column we have data for —
+    used for pre-researched (file-mode) input where profile + contact info
+    is already known upfront, not discovered turn-by-turn by an agent.
+    """
+    labels = [_CRITERIA_TO_LABEL[c] for c in candidate.get("criteria_met", []) if c in _CRITERIA_TO_LABEL]
+
+    column_values = {
+        config.COLUMNS["country_region"]: country,
+        config.COLUMNS["score"]: candidate.get("score", 0),
+        config.COLUMNS["response_status"]: {"label": "Not Contacted"},
+    }
+    if labels:
+        column_values[config.COLUMNS["scoring_criteria_met"]] = {"labels": labels}
+
+    def _set_text(field_key: str, value):
+        if value and str(value).strip().lower() not in ("unverified", ""):
+            column_values[config.COLUMNS[field_key]] = str(value)
+
+    _set_text("headquarters", candidate.get("headquarters"))
+    _set_text("geographic_coverage", candidate.get("geographic_coverage"))
+    _set_text("annual_revenue", candidate.get("annual_revenue"))
+
+    contact_email = candidate.get("contact_email")
+    if contact_email and str(contact_email).strip().lower() not in ("unverified", ""):
+        column_values[config.COLUMNS["contact_email"]] = {
+            "email": str(contact_email), "text": str(contact_email)
+        }
+
+    founded = candidate.get("founded")
+    if founded and str(founded).strip().lower() != "unverified":
+        try:
+            column_values[config.COLUMNS["founded"]] = int(founded)
+        except (ValueError, TypeError):
+            pass
+
+    employees = candidate.get("employees")
+    if employees and str(employees).strip().lower() != "unverified":
+        try:
+            column_values[config.COLUMNS["employees"]] = int(re.sub(r"[^\d]", "", str(employees)) or 0)
+        except (ValueError, TypeError):
+            pass
+
+    ownership_label = _closest_label(candidate.get("ownership", ""), _OWNERSHIP_LABELS)
+    if ownership_label:
+        column_values[config.COLUMNS["ownership_structure"]] = {"labels": [ownership_label]}
+
+    therapeutic_label = candidate.get("therapeutic_label")
+    if therapeutic_label:
+        column_values[config.COLUMNS["therapeutic_areas"]] = {"labels": [therapeutic_label]}
+
+    channels_raw = candidate.get("commercial_channels", "")
+    channel_labels = [
+        lbl for lbl in _CHANNEL_LABELS
+        if lbl.lower() in str(channels_raw).lower()
+    ]
+    if channel_labels:
+        column_values[config.COLUMNS["commercial_channels"]] = {"labels": channel_labels}
+
+    contact_name = candidate.get("contact_name")
+    if contact_name and str(contact_name).strip().lower() != "unverified":
+        column_values[config.COLUMNS["key_contact_name"]] = contact_name
+
+    title_label = _closest_label(candidate.get("contact_title", ""), config.CONTACT_TITLES)
+    if title_label:
+        column_values[config.COLUMNS["key_contact_title"]] = {"labels": [title_label]}
+
+    contact_linkedin = candidate.get("contact_linkedin")
+    if contact_linkedin and str(contact_linkedin).strip().lower() != "unverified":
+        column_values[config.COLUMNS["contact_linkedin"]] = {"url": contact_linkedin, "text": "LinkedIn"}
+
+    group_id = _monday_get_or_create_group(country)
+    return monday_create_item(candidate.get("name", "Unknown"), json.dumps(column_values), group_id)
+
+
+def sync_candidate_to_monday(candidate: dict, country: str) -> str:
+    """
+    Deterministic, non-LLM CRM write. Takes the already-structured JSON the
+    sourcing+scoring step produced and builds correct column_values directly
+    in Python — no risk of the model mistyping a dropdown label or burning
+    tool-call turns retrying a malformed write. Fields that will only be
+    known after deeper research (founded, employees, revenue, contact info,
+    etc.) are filled in later by profile_builder / contact_finder.
+    """
+    labels = [_CRITERIA_TO_LABEL[c] for c in candidate.get("criteria_met", []) if c in _CRITERIA_TO_LABEL]
+
+    column_values = {
+        config.COLUMNS["country_region"]: country,
+        config.COLUMNS["score"]: candidate.get("score", 0),
+        config.COLUMNS["response_status"]: {"label": "Not Contacted"},
+    }
+    if labels:
+        column_values[config.COLUMNS["scoring_criteria_met"]] = {"labels": labels}
+
+    headquarters = candidate.get("headquarters", "")
+    if headquarters and headquarters.lower() != "unverified":
+        column_values[config.COLUMNS["headquarters"]] = headquarters
+
+    therapeutic_label = candidate.get("therapeutic_label")
+    if therapeutic_label:
+        column_values[config.COLUMNS["therapeutic_areas"]] = {"labels": [therapeutic_label]}
+
+    group_id = _monday_get_or_create_group(country)
+    return monday_create_item(candidate.get("name", "Unknown"), json.dumps(column_values), group_id)
+
+
 # ===========================================================================
 # Document generation (docx/pptx) — same logic as before, plain functions
 # ===========================================================================
@@ -104,10 +302,12 @@ def build_distributor_profile(
     distributor_name: str, country: str, founded: str, headquarters: str,
     ownership: str, employees: str, annual_revenue: str, geographic_coverage: str,
     key_contacts: str, executive_summary: str, therapeutic_areas: str,
-    commercial_channels: str,
+    commercial_channels: str, sources: list | None = None,
 ) -> str:
     from docx import Document
+    from datetime import datetime
 
+    sources = sources or []
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     out_path = os.path.join(config.OUTPUT_DIR, f"{distributor_name.replace(' ', '_')}_Profile.docx")
     shutil.copy(config.PROFILE_TEMPLATE_PATH, out_path)
@@ -116,20 +316,36 @@ def build_distributor_profile(
     replacements = {
         "[DISTRIBUTOR NAME]": distributor_name,
         "[Country / Region]": country,
-        "[Year]": founded,
+        "[Month YYYY]": datetime.now().strftime("%B %Y"),
+        "[Year]": str(founded),
         "[City, Country]": headquarters,
         "[Private / Public / Subsidiary of…]": ownership,
-        "[Approx. headcount]": employees,
+        "[Approx. headcount]": str(employees),
         "[Reported or estimated figure, year]": annual_revenue,
         "[Countries / regions served]": geographic_coverage,
         "[Name, title — Name, title]": key_contacts,
         "2–4 sentence overview: who the distributor is, their market position, "
         "why they are relevant as a partner, and the headline recommendation or "
         "opportunity.": executive_summary,
+        "[Therapeutic area 1 — brief note on depth of presence]": therapeutic_areas or "Unverified",
+        "[Channel — e.g. hospital, retail pharmacy, tender/government, e-commerce]":
+            commercial_channels or "Unverified",
     }
 
+    # These bullets/rows only make sense if we have a second data point — we
+    # don't collect a second therapeutic area or channel per distributor, so
+    # remove the placeholder line rather than leave "[Therapeutic area 2]"
+    # sitting in a delivered document.
+    paragraphs_to_delete = [
+        "[Therapeutic area 2]",
+        "[Sales force size / structure, key accounts, or specialty focus]",
+    ]
+
     def replace_in_paragraphs(paragraphs):
-        for p in paragraphs:
+        for p in list(paragraphs):
+            if p.text.strip() in paragraphs_to_delete:
+                p._element.getparent().remove(p._element)
+                continue
             for old, new in replacements.items():
                 if old in p.text:
                     for run in p.runs:
@@ -137,10 +353,44 @@ def build_distributor_profile(
                             run.text = run.text.replace(old, new)
 
     replace_in_paragraphs(doc.paragraphs)
+
     for table in doc.tables:
         for row in table.rows:
             for cell in row.cells:
                 replace_in_paragraphs(cell.paragraphs)
+
+    # Product Portfolio table: we don't collect product-level data in this
+    # pipeline yet — mark it clearly as not researched rather than leaving
+    # "[Product name]" placeholder text, and drop the redundant extra rows.
+    for table in doc.tables:
+        header_texts = [c.text.strip() for c in table.rows[0].cells] if table.rows else []
+        if "Product / Brand" in header_texts:
+            data_rows = table.rows[1:]
+            if data_rows:
+                cells = data_rows[0].cells
+                cells[0].text = "Not researched"
+                cells[1].text = "—"
+                cells[2].text = "—"
+                cells[3].text = "Product-level detail not yet collected for this distributor"
+                for extra_row in data_rows[1:]:
+                    extra_row._element.getparent().remove(extra_row._element)
+            break
+
+    # Supporting Sources — fill with what we actually have, drop unused bullets
+    for p in list(doc.paragraphs):
+        if p.text.strip() == "[Source name — URL or document reference, accessed Month YYYY]":
+            parent = p._element.getparent()
+            idx = list(parent).index(p._element)
+            if sources:
+                src = sources.pop(0)
+                for run in p.runs:
+                    run.text = ""
+                if p.runs:
+                    p.runs[0].text = src
+                else:
+                    p.add_run(src)
+            else:
+                parent.remove(p._element)
 
     doc.save(out_path)
     return f"Profile saved to {out_path}"

@@ -12,25 +12,20 @@ AGENTS = {
         "system_prompt": (
             "You find candidate medical device distributors in a given country/region. "
             "Use web_search and web_fetch to identify real companies that plausibly distribute "
-            "or commercialize medical devices there. For each candidate, capture: company name, "
-            "website, headquarters, and any early signal of therapeutic area fit "
-            "(physiotherapy, occupational therapy, rehabilitation, neurology). "
-            "Return a structured list — do not fabricate companies or data. If you cannot verify "
-            "a fact, mark it 'unverified' rather than guessing."
+            "or commercialize medical devices there. Respond with ONLY a JSON array (no prose, "
+            "no markdown fences) — one object per candidate:\n"
+            '[{"name": "...", "website": "...", "headquarters": "...", '
+            '"therapeutic_signal": "...", "evidence": "..."}]\n\n'
+            "\"therapeutic_signal\": any early signal of therapeutic area fit found "
+            "(physiotherapy, occupational therapy, rehabilitation, neurology) — empty string "
+            "if none found.\n"
+            "\"evidence\": 1-3 sentences summarizing anything you found relevant to: medical "
+            "device distribution, PT/OT/rehab/neurology connections, sales team size, "
+            "regulatory experience, sales training experience, or new product launch "
+            "experience. Only include what you actually found — do not fabricate. Use "
+            "'unverified' for any field you couldn't confirm."
         ),
         "tools": ["web_search", "web_fetch"],
-    },
-
-    "scoring": {
-        "system_prompt": (
-            "You score distributor candidates against exactly these criteria:\n"
-            + "\n".join(f"- {c}" for c in config.SCORING_CRITERIA)
-            + "\n\nFor each candidate, evaluate which criteria are met based on the evidence "
-            "provided (do not invent evidence). Output, per candidate: the list of criteria met, "
-            "and a 0-6 score (one point per criterion). Flag any candidate where evidence is too "
-            "thin to score confidently."
-        ),
-        "tools": [],  # pure reasoning over data already gathered
     },
 
     "crm_sync": {
@@ -52,9 +47,20 @@ AGENTS = {
             "profile: executive summary, company overview (founded, HQ, ownership, employees, "
             "revenue, geographic coverage, key contacts), therapeutic areas, commercial channels. "
             "Cite only verifiable public sources — never fabricate figures. "
-            "When you have gathered the data, call build_distributor_profile to generate the .docx."
+            "Call build_distributor_profile to generate the .docx. Then, using "
+            "monday_change_column_values on the item ID you're given, write back EVERY field you "
+            "found to its column: "
+            f"{config.COLUMNS['founded']} (founded year), {config.COLUMNS['headquarters']} (HQ), "
+            f"{config.COLUMNS['ownership_structure']} (dropdown — 'Private'/'Public'/'Subsidiary'/'Other'), "
+            f"{config.COLUMNS['employees']} (headcount number), {config.COLUMNS['annual_revenue']} (text), "
+            f"{config.COLUMNS['geographic_coverage']} (text), "
+            f"{config.COLUMNS['commercial_channels']} (dropdown — 'Hospital'/'Retail Pharmacy'/"
+            "'Tender / Government'/'E-commerce'/'Other'). "
+            "Only leave a field blank if you made a genuine effort and truly could not find it — "
+            "do not skip fields out of laziness, and do not fabricate a plausible-sounding value "
+            "to avoid leaving something blank."
         ),
-        "tools": ["web_search", "web_fetch", "build_distributor_profile"],
+        "tools": ["web_search", "web_fetch", "build_distributor_profile", "monday_change_column_values"],
     },
 
     "contact_finder": {
@@ -62,11 +68,15 @@ AGENTS = {
             "You find a named contact at a distributor company, preferring these titles in "
             "priority order:\n" + "\n".join(f"- {t}" for t in config.CONTACT_TITLES)
             + "\n\nUse web_search/web_fetch (company site, press releases, LinkedIn search results "
-            "surfaced by search — do not scrape LinkedIn directly). Return the contact's name, "
-            "title, and best available contact channel. If no named contact can be verified, say so "
-            "explicitly rather than guessing."
+            "surfaced by search — do not scrape LinkedIn directly). Once found, use "
+            "monday_change_column_values on the item ID you're given to write back: "
+            f"{config.COLUMNS['key_contact_name']}, {config.COLUMNS['key_contact_title']} "
+            "(dropdown — must match one of the titles above exactly), "
+            f"{config.COLUMNS['contact_email']}, {config.COLUMNS['contact_linkedin']}. "
+            "If no named contact can be verified after a genuine search effort, say so "
+            "explicitly and leave those fields blank rather than guessing."
         ),
-        "tools": ["web_search", "web_fetch"],
+        "tools": ["web_search", "web_fetch", "monday_change_column_values"],
     },
 
     "draft_writer": {
