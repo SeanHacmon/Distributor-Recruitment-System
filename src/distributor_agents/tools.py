@@ -227,10 +227,10 @@ def sync_full_distributor_to_monday(candidate: dict, country: str) -> str:
 
     employees = candidate.get("employees")
     if employees and str(employees).strip().lower() != "unverified":
-        try:
-            column_values[config.COLUMNS["employees"]] = int(re.sub(r"[^\d]", "", str(employees)) or 0)
-        except (ValueError, TypeError):
-            pass
+        # Employees column is now type "text" (changed from numbers), so
+        # a range like "11-50" can be written verbatim — no more lossy
+        # midpoint math or digit-concatenation bugs.
+        column_values[config.COLUMNS["employees"]] = str(employees).strip()
 
     ownership_label = _closest_label(candidate.get("ownership", ""), _OWNERSHIP_LABELS)
     if ownership_label:
